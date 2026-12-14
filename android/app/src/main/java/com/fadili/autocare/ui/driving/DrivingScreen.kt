@@ -441,7 +441,8 @@ fun DrivingScreen() {
     }
 }
 
-// SQLITE: SAVE JOURNEY AND GPS ROUTE
+
+// SQLITE: SAVE JOURNEY, GPS ROUTE AND MOTION EVENTS
 private fun saveDrivingSession(
     context: Context,
     startTime: Long,
@@ -460,7 +461,9 @@ private fun saveDrivingSession(
     try {
         val db = helper.writableDatabase
         db.beginTransaction()
+
         try {
+            // 1. Save driving session
             val sessionValues = ContentValues().apply {
                 put("vehicleId", vehicleId)
                 put("startTime", startTime)
@@ -469,10 +472,12 @@ private fun saveDrivingSession(
                 put("distanceKm", distanceKm)
                 put("maxSpeedKmh", maxSpeedKmh)
             }
+
             val sessionId = db.insertOrThrow(
                 "driving_sessions", null, sessionValues
             )
 
+            // 2. Save GPS route points
             points.forEach { point ->
                 val values = ContentValues().apply {
                     put("sessionId", sessionId)
@@ -483,9 +488,7 @@ private fun saveDrivingSession(
                 db.insertOrThrow("driving_route_points", null, values)
             }
 
-            db.setTransactionSuccessful()
-        } finally {
-            // Save accelerometer events linked to the journey.
+            // 3. Save accelerometer events
             events.forEach { event ->
                 val values = ContentValues().apply {
                     put("sessionId", sessionId)
@@ -495,12 +498,19 @@ private fun saveDrivingSession(
                 }
                 db.insertOrThrow("motion_events", null, values)
             }
+
+            // All inserts succeeded
+            db.setTransactionSuccessful()
+
+        } finally {
             db.endTransaction()
         }
+
     } finally {
         helper.close()
     }
 }
+
 
 // SMALL REUSABLE UI
 @Composable
