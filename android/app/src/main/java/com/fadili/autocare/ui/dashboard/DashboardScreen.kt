@@ -1,27 +1,25 @@
 package com.fadili.autocare.ui.dashboard
 
 import android.content.Context
-
+import android.database.sqlite.SQLiteDatabase
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-
 import androidx.compose.material3.*
-
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-
 import com.fadili.autocare.database.DatabaseHelper
-
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
-
-// DASHBOARD DATA ******************************************
-
+// DASHBOARD DATA
 private data class DashboardVehicleInfo(
     val userName: String = "",
     val make: String = "",
@@ -31,343 +29,484 @@ private data class DashboardVehicleInfo(
     val mileage: String = ""
 )
 
+private data class DashboardMaintenance(
+    val title: String,
+    val category: String,
+    val dueDate: Long?,
+    val dueMileage: Int?
+)
 
-// MAIN DASHBOARD SCREEN ***********************************
+private data class DashboardActivity(
+    val title: String,
+    val description: String,
+    val timestamp: Long
+)
 
+private data class DashboardData(
+    val vehicle: DashboardVehicleInfo = DashboardVehicleInfo(),
+    val weeklyFuelCents: Long = 0,
+    val averageFuelCents: Double = 0.0,
+    val weeklyDistanceKm: Double = 0.0,
+    val averageDistanceKm: Double = 0.0,
+    val maintenance: List<DashboardMaintenance> = emptyList(),
+    val activities: List<DashboardActivity> = emptyList()
+)
+
+// MAIN DASHBOARD
 @Composable
 fun DashboardScreen() {
-
     val context = LocalContext.current
+    var dashboard by remember { mutableStateOf(DashboardData()) }
+    var isLoading by remember { mutableStateOf(true) }
+    var databaseError by remember { mutableStateOf<String?>(null) }
 
-    // Stores vehicle data retrieved from SQLite
-    var vehicleInfo by remember {
-        mutableStateOf(DashboardVehicleInfo())
-    }
-
-    var isLoading by remember {
-        mutableStateOf(true)
-    }
-
-    var databaseError by remember {
-        mutableStateOf<String?>(null)
-    }
-
-    // Read the database when the Dashboard is first displayed.
+    // Reload every time this screen enters composition.
     LaunchedEffect(Unit) {
-
         isLoading = true
         databaseError = null
 
         try {
-
-            vehicleInfo = withContext(Dispatchers.IO) {
-                loadVehicleFromDatabase(context)
+            dashboard = withContext(Dispatchers.IO) {
+                loadDashboard(context)
             }
-
-        } catch (exception: Exception) {
-
-            databaseError =
-                exception.message ?: "Could not read database."
-
+        } catch (e: Exception) {
+            databaseError = e.message ?: "Could not read the database."
         } finally {
-
             isLoading = false
         }
     }
 
-
-    // DASHBOARD LAYOUT **********************************
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-
         contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 20.dp,
-            bottom = 24.dp
+            start = 16.dp, end = 16.dp, top = 20.dp, bottom = 24.dp
         ),
-
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-
-        // HEADER ****************************************
-
+        // HEADER
         item {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "AUTOCARE",
+                    "AUTOCARE",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold
                 )
-
                 Text(
-                    text = if (vehicleInfo.userName.isBlank())
-                        "Welcome back"
-                    else
-                        "Welcome back, ${vehicleInfo.userName}",
-
+                    if (dashboard.vehicle.userName.isBlank()) "Welcome back"
+                    else "Welcome back, ${dashboard.vehicle.userName}",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold
                 )
-
                 Text(
-                    text = "Your vehicle at a glance",
-                    style = MaterialTheme.typography.bodyMedium,
+                    "Your vehicle at a glance",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
 
-
-        // DATABASE STATUS *******************************
-
         if (isLoading) {
-
             item {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth()
-                )
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
         }
 
         if (databaseError != null) {
-
             item {
-                ElevatedCard(
-                    modifier = Modifier.fillMaxWidth(),
-
-                    colors = CardDefaults.elevatedCardColors(
-                        containerColor =
-                            MaterialTheme.colorScheme.errorContainer
-                    )
-                ) {
-
-                    Text(
-                        text = "Database error: $databaseError",
-                        modifier = Modifier.padding(16.dp),
-                        color =
-                            MaterialTheme.colorScheme.onErrorContainer
-                    )
-                }
+                Text(
+                    "Database error: $databaseError",
+                    color = MaterialTheme.colorScheme.error
+                )
             }
         }
 
-
-        // MY VEHICLE ************************************
-
+        // MY VEHICLE
         item {
-            VehicleOverviewCard(
-                vehicle = vehicleInfo
-            )
+            VehicleOverviewCard(dashboard.vehicle)
         }
 
-
-        // WEEKLY INFORMATION ****************************
-
+        // WEEKLY STATISTICS
         item {
             SectionHeading("THIS WEEK")
         }
 
         item {
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-
                 DashboardMetricCard(
                     label = "Fuel spending",
-                    value = "€—",
-                    average = "Avg: —",
+                    value = formatMoney(dashboard.weeklyFuelCents),
+                    average = "Avg: ${formatMoney(dashboard.averageFuelCents)}",
                     modifier = Modifier.weight(1f)
                 )
-
                 DashboardMetricCard(
                     label = "Distance",
-                    value = "— km",
-                    average = "Avg: —",
+                    value = String.format(
+                        Locale.US, "%.1f km", dashboard.weeklyDistanceKm
+                    ),
+                    average = String.format(
+                        Locale.US, "Avg: %.1f km", dashboard.averageDistanceKm
+                    ),
                     modifier = Modifier.weight(1f)
                 )
             }
         }
 
+        item {
+            Text(
+                "Averages are based on the previous four complete weeks.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
 
-        // UPCOMING MAINTENANCE **************************
-
+        // UPCOMING MAINTENANCE
         item {
             SectionHeading("UPCOMING MAINTENANCE")
         }
 
-        item {
-            DashboardEmptyCard(
-                title = "No upcoming maintenance",
-                description =
+        if (dashboard.maintenance.isEmpty()) {
+            item {
+                DashboardEmptyCard(
+                    "No upcoming maintenance",
                     "Plan your next service in Records to see reminders here."
-            )
+                )
+            }
+        } else {
+            items(dashboard.maintenance.size) { index ->
+                MaintenanceCard(dashboard.maintenance[index])
+            }
         }
 
-
-        // RECENT ACTIVITY *******************************
-
+        // RECENT ACTIVITY
         item {
             SectionHeading("RECENT ACTIVITY")
         }
 
-        item {
-            DashboardEmptyCard(
-                title = "No recent activity",
-                description =
-                    "Your latest fuel purchases, maintenance records " +
-                    "and driving sessions will appear here."
-            )
+        if (dashboard.activities.isEmpty()) {
+            item {
+                DashboardEmptyCard(
+                    "No recent activity",
+                    "Fuel purchases, maintenance and driving sessions will appear here."
+                )
+            }
+        } else {
+            items(dashboard.activities.size) { index ->
+                ActivityCard(dashboard.activities[index])
+            }
         }
     }
 }
 
-
-// READ USER AND VEHICLE FROM SQLITE **********************
-
-private fun loadVehicleFromDatabase(
-    context: Context
-): DashboardVehicleInfo {
-
-    // SharedPreferences stores only the IDs.
+// READ ALL DASHBOARD DATA FROM SQLITE
+private fun loadDashboard(context: Context): DashboardData {
     val prefs = context.getSharedPreferences(
-        "autocare_setup",
-        Context.MODE_PRIVATE
+        "autocare_setup", Context.MODE_PRIVATE
     )
-
     val userId = prefs.getLong("user_id", -1L)
     val vehicleId = prefs.getLong("vehicle_id", -1L)
-
-    // No registration found.
-    if (userId == -1L || vehicleId == -1L) {
-        return DashboardVehicleInfo()
+    if (userId <= 0 || vehicleId <= 0) {
+        return DashboardData()
     }
 
     val helper = DatabaseHelper(context)
-
     try {
-
         val db = helper.readableDatabase
+        val vehicle = loadVehicle(db, userId, vehicleId)
 
-        // Join the user and vehicle tables.
-        // This lets us retrieve both using one query.
+        // Start of this week: Monday at 00:00 local time.
+        val calendar = Calendar.getInstance()
+        calendar.set(Calendar.HOUR_OF_DAY, 0)
+        calendar.set(Calendar.MINUTE, 0)
+        calendar.set(Calendar.SECOND, 0)
+        calendar.set(Calendar.MILLISECOND, 0)
 
-        val sql = """
-            SELECT
-                u.fullName,
-                v.make,
-                v.model,
-                v.year,
-                v.registration,
-                v.mileage
+        val daysSinceMonday = (
+            calendar.get(Calendar.DAY_OF_WEEK) + 5
+        ) % 7
 
-            FROM vehicles v
+        calendar.add(Calendar.DAY_OF_MONTH, -daysSinceMonday)
+        val weekStart = calendar.timeInMillis
 
-            INNER JOIN user_profiles u
-                ON v.userId = u.userId
-
-            WHERE v.vehicleId = ?
-                AND u.userId = ?
-
-            LIMIT 1
-        """.trimIndent()
-
-        db.rawQuery(
-            sql,
-            arrayOf(
-                vehicleId.toString(),
-                userId.toString()
-            )
-        ).use { cursor ->
-
-            if (cursor.moveToFirst()) {
-
-                return DashboardVehicleInfo(
-
-                    userName = cursor.getString(0),
-
-                    make = cursor.getString(1),
-
-                    model = cursor.getString(2),
-
-                    year = cursor.getInt(3).toString(),
-
-                    registration = cursor.getString(4),
-
-                    mileage = cursor.getInt(5).toString()
-                )
-            }
+        // Compute previous four week boundaries using Calendar.
+        val previousWeeks = mutableListOf<Long>()
+        repeat(4) {
+            calendar.add(Calendar.WEEK_OF_YEAR, -1)
+            previousWeeks.add(calendar.timeInMillis)
         }
 
-    } finally {
+        val now = System.currentTimeMillis()
 
+        val weeklyFuel = sumFuel(db, vehicleId, weekStart, now)
+        val weeklyDistance = sumDistance(db, vehicleId, weekStart, now)
+
+        var fuelAverage = 0.0
+        var distanceAverage = 0.0
+        var end = weekStart
+
+        previousWeeks.forEach { start ->
+            fuelAverage += sumFuel(db, vehicleId, start, end) / 4.0
+            distanceAverage += sumDistance(db, vehicleId, start, end) / 4.0
+            end = start
+        }
+
+        return DashboardData(
+            vehicle = vehicle,
+            weeklyFuelCents = weeklyFuel,
+            averageFuelCents = fuelAverage,
+            weeklyDistanceKm = weeklyDistance,
+            averageDistanceKm = distanceAverage,
+            maintenance = loadMaintenance(db, vehicleId),
+            activities = loadActivities(db, vehicleId)
+        )
+    } finally {
         helper.close()
     }
+}
 
+// VEHICLE DETAILS
+private fun loadVehicle(
+    db: SQLiteDatabase,
+    userId: Long,
+    vehicleId: Long
+): DashboardVehicleInfo {
+    val sql = """
+        SELECT u.fullName, v.make, v.model, v.year,
+               v.registration, v.mileage
+        FROM vehicles v
+        INNER JOIN user_profiles u ON v.userId = u.userId
+        WHERE v.vehicleId = ? AND u.userId = ?
+        LIMIT 1
+    """.trimIndent()
+
+    db.rawQuery(
+        sql, arrayOf(vehicleId.toString(), userId.toString())
+    ).use { cursor ->
+        if (cursor.moveToFirst()) {
+            return DashboardVehicleInfo(
+                userName = cursor.getString(0) ?: "",
+                make = cursor.getString(1) ?: "",
+                model = cursor.getString(2) ?: "",
+                year = if (cursor.isNull(3)) "" else cursor.getInt(3).toString(),
+                registration = cursor.getString(4) ?: "",
+                mileage = if (cursor.isNull(5)) "" else cursor.getInt(5).toString()
+            )
+        }
+    }
     return DashboardVehicleInfo()
 }
 
+// FUEL SPENDING IN A DATE RANGE
+private fun sumFuel(
+    db: SQLiteDatabase,
+    vehicleId: Long,
+    from: Long,
+    to: Long
+): Long {
+    db.rawQuery(
+        """
+        SELECT COALESCE(SUM(totalCostCents), 0)
+        FROM fuel_records
+        WHERE vehicleId = ? AND filledAt >= ? AND filledAt < ?
+        """.trimIndent(),
+        arrayOf(vehicleId.toString(), from.toString(), to.toString())
+    ).use { cursor ->
+        if (cursor.moveToFirst()) return cursor.getLong(0)
+    }
+    return 0L
+}
 
-// VEHICLE OVERVIEW CARD **********************************
+// DRIVING DISTANCE IN A DATE RANGE
+private fun sumDistance(
+    db: SQLiteDatabase,
+    vehicleId: Long,
+    from: Long,
+    to: Long
+): Double {
+    db.rawQuery(
+        """
+        SELECT COALESCE(SUM(distanceKm), 0)
+        FROM driving_sessions
+        WHERE vehicleId = ? AND startTime >= ? AND startTime < ?
+        """.trimIndent(),
+        arrayOf(vehicleId.toString(), from.toString(), to.toString())
+    ).use { cursor ->
+        if (cursor.moveToFirst()) return cursor.getDouble(0)
+    }
+    return 0.0
+}
 
+// UPCOMING MAINTENANCE PLANS
+private fun loadMaintenance(
+    db: SQLiteDatabase,
+    vehicleId: Long
+): List<DashboardMaintenance> {
+    val plans = mutableListOf<DashboardMaintenance>()
+
+    db.rawQuery(
+        """
+        SELECT title, category, dueDate, dueMileage
+        FROM maintenance_plans
+        WHERE vehicleId = ?
+          AND UPPER(status) NOT IN ('COMPLETED', 'DONE', 'CANCELLED')
+        ORDER BY
+          CASE WHEN dueDate IS NULL THEN 1 ELSE 0 END,
+          dueDate ASC, planId DESC
+        LIMIT 3
+        """.trimIndent(),
+        arrayOf(vehicleId.toString())
+    ).use { cursor ->
+        while (cursor.moveToNext()) {
+            plans.add(
+                DashboardMaintenance(
+                    title = cursor.getString(0) ?: "Maintenance",
+                    category = cursor.getString(1) ?: "Service",
+                    dueDate = if (cursor.isNull(2)) null else cursor.getLong(2),
+                    dueMileage = if (cursor.isNull(3)) null else cursor.getInt(3)
+                )
+            )
+        }
+    }
+    return plans
+}
+
+// RECENT FUEL, MAINTENANCE AND DRIVING ACTIVITY
+private fun loadActivities(
+    db: SQLiteDatabase,
+    vehicleId: Long
+): List<DashboardActivity> {
+    val activities = mutableListOf<DashboardActivity>()
+    val args = arrayOf(vehicleId.toString())
+
+    db.rawQuery(
+        """
+        SELECT filledAt, litres, totalCostCents
+        FROM fuel_records
+        WHERE vehicleId = ?
+        ORDER BY filledAt DESC
+        LIMIT 5
+        """.trimIndent(),
+        args
+    ).use { cursor ->
+        while (cursor.moveToNext()) {
+            val litres = cursor.getDouble(1)
+            val cents = cursor.getLong(2)
+
+            activities.add(
+                DashboardActivity(
+                    title = "Fuel purchase",
+                    description = String.format(
+                        Locale.US, "%.1f L • %s",
+                        litres, formatMoney(cents)
+                    ),
+                    timestamp = cursor.getLong(0)
+                )
+            )
+        }
+    }
+
+    db.rawQuery(
+        """
+        SELECT title, serviceDate, costCents
+        FROM maintenance_records
+        WHERE vehicleId = ?
+        ORDER BY serviceDate DESC
+        LIMIT 5
+        """.trimIndent(),
+        args
+    ).use { cursor ->
+        while (cursor.moveToNext()) {
+            activities.add(
+                DashboardActivity(
+                    title = cursor.getString(0) ?: "Maintenance service",
+                    description = "Maintenance • ${formatMoney(cursor.getLong(2))}",
+                    timestamp = cursor.getLong(1)
+                )
+            )
+        }
+    }
+
+    db.rawQuery(
+        """
+        SELECT startTime, distanceKm, durationSeconds
+        FROM driving_sessions
+        WHERE vehicleId = ?
+        ORDER BY startTime DESC
+        LIMIT 5
+        """.trimIndent(),
+        args
+    ).use { cursor ->
+        while (cursor.moveToNext()) {
+            val km = cursor.getDouble(1)
+            val minutes = cursor.getLong(2) / 60
+
+            activities.add(
+                DashboardActivity(
+                    title = "Driving session",
+                    description = String.format(
+                        Locale.US, "%.2f km • %d min", km, minutes
+                    ),
+                    timestamp = cursor.getLong(0)
+                )
+            )
+        }
+    }
+
+    return activities.sortedByDescending { it.timestamp }.take(5)
+}
+
+// FORMATTING
+private fun formatMoney(cents: Long): String {
+    return String.format(Locale.US, "€%.2f", cents / 100.0)
+}
+
+private fun formatMoney(cents: Double): String {
+    return String.format(Locale.US, "€%.2f", cents / 100.0)
+}
+
+private fun formatDate(timestamp: Long): String {
+    return SimpleDateFormat(
+        "dd MMM yyyy", Locale.getDefault()
+    ).format(Date(timestamp))
+}
+
+// VEHICLE CARD
 @Composable
-private fun VehicleOverviewCard(
-    vehicle: DashboardVehicleInfo
-) {
-
-    val hasVehicle =
-        vehicle.make.isNotBlank() ||
-        vehicle.model.isNotBlank()
+private fun VehicleOverviewCard(vehicle: DashboardVehicleInfo) {
+    val hasVehicle = vehicle.make.isNotBlank() || vehicle.model.isNotBlank()
 
     ElevatedCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-
         colors = CardDefaults.elevatedCardColors(
             containerColor = MaterialTheme.colorScheme.surface
         )
     ) {
-
         Column(
             modifier = Modifier.padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-
             Text(
-                text = "MY VEHICLE",
-                style = MaterialTheme.typography.labelMedium,
+                "MY VEHICLE",
                 color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold
             )
 
             Text(
-                text = if (hasVehicle)
-                    "${vehicle.make} ${vehicle.model}".trim()
-                else
-                    "No vehicle registered",
-
+                if (hasVehicle) "${vehicle.make} ${vehicle.model}".trim()
+                else "No vehicle registered",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
 
             if (hasVehicle) {
-
                 Text(
-                    text = listOf(
-                        vehicle.year,
-                        vehicle.registration
-                    )
+                    listOf(vehicle.year, vehicle.registration)
                         .filter { it.isNotBlank() }
                         .joinToString("  •  "),
-
-                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
@@ -377,25 +516,19 @@ private fun VehicleOverviewCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-
                     Text(
-                        text = "Current mileage",
-                        style = MaterialTheme.typography.bodyMedium,
+                        "Current mileage",
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-
                     Text(
-                        text = "${vehicle.mileage} km",
-                        style = MaterialTheme.typography.bodyMedium,
+                        if (vehicle.mileage.isBlank()) "Unknown"
+                        else "${vehicle.mileage} km",
                         fontWeight = FontWeight.Bold
                     )
                 }
-
             } else {
-
                 Text(
-                    text = "No vehicle found in SQLite.",
-                    style = MaterialTheme.typography.bodyMedium,
+                    "No vehicle found in SQLite.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -403,24 +536,17 @@ private fun VehicleOverviewCard(
     }
 }
 
-
-// DASHBOARD SECTION HEADINGS ****************************
-
+// SECTION TITLE
 @Composable
-private fun SectionHeading(
-    title: String
-) {
-
+private fun SectionHeading(title: String) {
     Text(
-        text = title,
+        title,
         style = MaterialTheme.typography.titleSmall,
         fontWeight = FontWeight.Bold
     )
 }
 
-
-// WEEKLY STATISTICS CARD *********************************
-
+// WEEKLY METRIC CARD
 @Composable
 private fun DashboardMetricCard(
     label: String,
@@ -428,36 +554,27 @@ private fun DashboardMetricCard(
     average: String,
     modifier: Modifier = Modifier
 ) {
-
     ElevatedCard(
         modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
-
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        )
+        shape = RoundedCornerShape(18.dp)
     ) {
-
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-
             Text(
-                text = label,
+                label,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-
             Text(
-                text = value,
+                value,
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Bold
             )
-
             Text(
-                text = average,
+                average,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -465,38 +582,84 @@ private fun DashboardMetricCard(
     }
 }
 
+// MAINTENANCE CARD
+@Composable
+private fun MaintenanceCard(plan: DashboardMaintenance) {
+    val dueText = when {
+        plan.dueDate != null -> {
+            val label = if (plan.dueDate < System.currentTimeMillis()) {
+                "Overdue"
+            } else {
+                "Due"
+            }
+            "$label: ${formatDate(plan.dueDate)}"
+        }
+        plan.dueMileage != null -> "Due at ${plan.dueMileage} km"
+        else -> "No due date set"
+    }
 
-// EMPTY STATE CARD ***************************************
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(plan.title, fontWeight = FontWeight.Bold)
+            Text(
+                plan.category,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(dueText, color = MaterialTheme.colorScheme.primary)
 
+            if (plan.dueDate != null && plan.dueMileage != null) {
+                Text(
+                    "Mileage reminder: ${plan.dueMileage} km",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+    }
+}
+
+// RECENT ACTIVITY CARD
+@Composable
+private fun ActivityCard(activity: DashboardActivity) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(activity.title, fontWeight = FontWeight.Bold)
+            Text(
+                activity.description,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                formatDate(activity.timestamp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+
+// EMPTY CARD
 @Composable
 private fun DashboardEmptyCard(
     title: String,
     description: String
 ) {
-
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        )
-    ) {
-
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-
             Text(
-                text = title,
+                title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
             )
-
             Text(
-                text = description,
-                style = MaterialTheme.typography.bodyMedium,
+                description,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
