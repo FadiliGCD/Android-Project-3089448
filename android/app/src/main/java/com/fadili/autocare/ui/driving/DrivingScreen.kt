@@ -1,632 +1,459 @@
 package com.fadili.autocare.ui.driving
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
-
+import android.location.Location
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-
 import androidx.compose.material3.*
-
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
-
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-
 import com.fadili.autocare.database.DatabaseHelper
-
+import com.fadili.autocare.sensors.location.GpsTracker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
-
-// MAIN DRIVING SCREEN ************************************
+private data class RoutePoint(
+    val latitude: Double,
+    val longitude: Double,
+    val timestamp: Long
+)
 
 @Composable
 fun DrivingScreen() {
-
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val gps = remember(context) { GpsTracker(context) }
 
-    // Journey status: READY, RUNNING or PAUSED
-    var tripStatus by rememberSaveable {
-        mutableStateOf("READY")
+    var tripStatus by remember { mutableStateOf("READY") }
+    var startTime by remember { mutableLongStateOf(0L) }
+    var elapsedSeconds by remember { mutableIntStateOf(0) }
+    var speedKmh by remember { mutableDoubleStateOf(0.0) }
+    var maxSpeedKmh by remember { mutableDoubleStateOf(0.0) }
+    var distanceKm by remember { mutableDoubleStateOf(0.0) }
+    var lastLocation by remember { mutableStateOf<Location?>(null) }
+    var gpsStatus by remember { mutableStateOf("GPS not started") }
+
+    val routePoints = remember { mutableStateListOf<RoutePoint>() }
+
+    var showEndDialog by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+
+    fun beginJourney() {
+        startTime = System.currentTimeMillis()
+        elapsedSeconds = 0
+        speedKmh = 0.0
+        maxSpeedKmh = 0.0
+        distanceKm = 0.0
+        lastLocation = null
+        routePoints.clear()
+        error = null
+        message = null
+        tripStatus = "RUNNING"
     }
 
-    // Active driving duration, excluding paused time
-    var elapsedSeconds by rememberSaveable {
-        mutableIntStateOf(0)
-    }
-
-    // Actual time the journey was started
-    var startTime by rememberSaveable {
-        mutableLongStateOf(0L)
-    }
-
-    var showEndDialog by remember {
-        mutableStateOf(false)
-    }
-
-    var isSaving by remember {
-        mutableStateOf(false)
-    }
-
-    var saveError by remember {
-        mutableStateOf<String?>(null)
-    }
-
-    var saveMessage by remember {
-        mutableStateOf<String?>(null)
-    }
-
-
-    // JOURNEY TIMER *************************************
-
-    LaunchedEffect(tripStatus) {
-
-        while (tripStatus == "RUNNING") {
-
-            delay(1000)
-
-            elapsedSeconds += 1
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        if (permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true) {
+            beginJourney()
+        } else {
+            error = "Precise location permission is required for Driving Mode."
         }
+    }
+
+    // Timer only runs while the journey is active.
+    LaunchedEffect(tripStatus) {
+        while (tripStatus == "RUNNING") {
+            delay(1000)
+            if (tripStatus == "RUNNING") elapsedSeconds++
+        }
+    }
+
+    // Start/stop GPS automatically when the journey status changes.
+    DisposableEffect(tripStatus, gps) {
+        if (tripStatus == "RUNNING") {
+            gpsStatus = "Waiting for GPS location..."
+
+            gps.startTracking(
+                onLocation = { location ->
+                    if (tripStatus == "RUNNING") {
+                        if (location.hasAccuracy() && location.accuracy > 50f) {
+                            gpsStatus = "Waiting for a more accurate GPS fix..."
+                        } else {
+                            gpsStatus = "GPS connected"
+
+                            val previous = lastLocation
+                            if (previous != null) {
+                                val metres = previous.distanceTo(location)
+                                val seconds = (location.elapsedRealtimeNanos -
+                                    previous.elapsedRealtimeNanos) / 1_000_000_000.0
+
+                                // Ignore GPS jitter and implausible jumps.
+                                if (metres >= 3f && seconds > 0 &&
+                                    metres / seconds <= 70.0) {
+                                    distanceKm += metres / 1000.0
+                                    lastLocation = Location(location)
+
+                                    routePoints.add(RoutePoint(
+                                        location.latitude,
+                                        location.longitude,
+                                        location.time
+                                    ))
+                                }
+                            } else {
+                                lastLocation = Location(location)
+                                routePoints.add(RoutePoint(
+                                    location.latitude,
+                                    location.longitude,
+                                    location.time
+                                ))
+                            }
+
+                            // Speed reported directly by the GPS device.
+                            speedKmh = if (location.hasSpeed()) {
+                                (location.speed.toDouble() * 3.6).coerceAtLeast(0.0)
+                            } else {
+                                0.0
+                            }
+
+                            if (speedKmh > maxSpeedKmh) {
+                                maxSpeedKmh = speedKmh
+                            }
+                        }
+                    }
+                },
+                onError = { reason ->
+                    gpsStatus = reason
+                    error = reason
+                    tripStatus = "PAUSED"
+                }
+            )
+        } else {
+            gps.stopTracking()
+            speedKmh = 0.0
+            lastLocation = null
+            if (tripStatus == "PAUSED") gpsStatus = "GPS paused"
+        }
+
+        onDispose { gps.stopTracking() }
     }
 
     val formattedDuration = formatDuration(elapsedSeconds)
 
-
-    // MAIN UI *******************************************
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 20.dp,
-            bottom = 24.dp
-        ),
-
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-
-        // HEADER ****************************************
-
         item {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-
-                Text(
-                    text = "Driving Mode",
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Driving Mode",
                     style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold
-                )
-
+                    fontWeight = FontWeight.Bold)
+                Text("Monitor your journey in real time.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
-                    text = "Monitor your journey in real time.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Text(
-                    text = when (tripStatus) {
-                        "RUNNING" -> "Status: Driving"
-                        "PAUSED" -> "Status: Paused"
-                        else -> "Status: Ready"
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
+                    "Status: ${tripStatus.lowercase().replaceFirstChar { it.uppercase() }}",
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.labelLarge
                 )
             }
         }
 
-
-        // MAP PLACEHOLDER *******************************
-
+        // MAP PLACEHOLDER
         item {
             ElevatedCard(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp)
             ) {
-
                 Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(220.dp),
-
+                    modifier = Modifier.fillMaxWidth().height(220.dp),
                     contentAlignment = Alignment.Center
                 ) {
-
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-
-                        Text(
-                            text = "MAP",
-                            style = MaterialTheme.typography.headlineMedium,
+                        Text("MAP", style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-
+                            color = MaterialTheme.colorScheme.primary)
+                        Text("Journey Map", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = "Live map will appear here",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-
-                        Text(
-                            text = "GPS and Google Maps are not connected yet.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
+                            "Route points are recorded. Map display will be added later.",
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
             }
         }
 
-
-        // SPEEDOMETER ***********************************
-
+        // SPEEDOMETER
         item {
-            ElevatedCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp)
-            ) {
-
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(24.dp),
-
+                    modifier = Modifier.fillMaxWidth().padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-
-                    Text(
-                        text = "CURRENT SPEED",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
+                    Text("CURRENT SPEED",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(
                         verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-
                         Text(
-                            text = "0",
+                            String.format(Locale.US, "%.0f", speedKmh),
                             style = MaterialTheme.typography.displayLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
                         )
-
-                        Text(
-                            text = "km/h",
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.padding(bottom = 10.dp)
-                        )
+                        Text("km/h", modifier = Modifier.padding(bottom = 10.dp))
                     }
+                    Text(gpsStatus, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
 
-                    Text(
-                        text = "GPS not connected",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+        // JOURNEY STATISTICS
+        item {
+            Text("JOURNEY STATISTICS",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold)
+        }
+
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    DrivingStatCard(
+                        "DISTANCE",
+                        String.format(Locale.US, "%.2f", distanceKm),
+                        "km", Modifier.weight(1f)
+                    )
+                    DrivingStatCard(
+                        "DURATION", formattedDuration,
+                        "active time", Modifier.weight(1f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    DrivingStatCard(
+                        "MAX SPEED",
+                        String.format(Locale.US, "%.0f", maxSpeedKmh),
+                        "km/h", Modifier.weight(1f)
+                    )
+                    DrivingStatCard(
+                        "GPS POINTS", routePoints.size.toString(),
+                        "recorded", Modifier.weight(1f)
                     )
                 }
             }
         }
 
-
-        // JOURNEY STATISTICS ****************************
-
+        // JOURNEY CONTROLS
         item {
-            Text(
-                text = "JOURNEY STATISTICS",
+            Text("JOURNEY CONTROLS",
                 style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold
-            )
+                fontWeight = FontWeight.Bold)
         }
 
         item {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-
-                    DrivingStatCard(
-                        title = "DISTANCE",
-                        value = "0.00",
-                        unit = "km",
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    DrivingStatCard(
-                        title = "DURATION",
-                        value = formattedDuration,
-                        unit = "active time",
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-
-                    DrivingStatCard(
-                        title = "MAX SPEED",
-                        value = "0",
-                        unit = "km/h",
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    DrivingStatCard(
-                        title = "MOTION EVENTS",
-                        value = "0",
-                        unit = "events",
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-        }
-
-
-        // JOURNEY CONTROLS ******************************
-
-        item {
-            Text(
-                text = "JOURNEY CONTROLS",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        item {
-
             when (tripStatus) {
+                "READY" -> Button(
+                    onClick = {
+                        if (gps.hasPermission()) beginJourney()
+                        else permissionLauncher.launch(arrayOf(
+                            Manifest.permission.ACCESS_COARSE_LOCATION,
+                            Manifest.permission.ACCESS_FINE_LOCATION
+                        ))
+                    },
+                    modifier = Modifier.fillMaxWidth().height(54.dp)
+                ) { Text("Start Driving") }
 
-                "READY" -> {
+                "RUNNING" -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(
+                        onClick = { tripStatus = "PAUSED" },
+                        modifier = Modifier.weight(1f).height(54.dp)
+                    ) { Text("Pause") }
 
                     Button(
                         onClick = {
+                            tripStatus = "PAUSED"
+                            showEndDialog = true
+                        },
+                        modifier = Modifier.weight(1f).height(54.dp)
+                    ) { Text("End Journey") }
+                }
 
-                            elapsedSeconds = 0
-
-                            startTime =
-                                System.currentTimeMillis()
-
-                            saveError = null
-                            saveMessage = null
-
+                "PAUSED" -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            error = null
                             tripStatus = "RUNNING"
                         },
+                        enabled = !isSaving,
+                        modifier = Modifier.weight(1f).height(54.dp)
+                    ) { Text("Resume") }
 
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(54.dp),
-
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Text("Start Driving")
-                    }
-                }
-
-
-                "RUNNING" -> {
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-
-                        OutlinedButton(
-                            onClick = {
-                                tripStatus = "PAUSED"
-                            },
-
-                            enabled = !isSaving,
-
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(54.dp)
-                        ) {
-                            Text("Pause")
-                        }
-
-                        Button(
-                            onClick = {
-                                tripStatus = "PAUSED"
-                                showEndDialog = true
-                            },
-
-                            enabled = !isSaving,
-
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(54.dp)
-                        ) {
-                            Text("End Journey")
-                        }
-                    }
-                }
-
-
-                "PAUSED" -> {
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-
-                        OutlinedButton(
-                            onClick = {
-                                tripStatus = "RUNNING"
-                                saveError = null
-                            },
-
-                            enabled = !isSaving,
-
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(54.dp)
-                        ) {
-                            Text("Resume")
-                        }
-
-                        Button(
-                            onClick = {
-                                showEndDialog = true
-                            },
-
-                            enabled = !isSaving,
-
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(54.dp)
-                        ) {
-                            Text("End Journey")
-                        }
-                    }
+                    Button(
+                        onClick = { showEndDialog = true },
+                        enabled = !isSaving,
+                        modifier = Modifier.weight(1f).height(54.dp)
+                    ) { Text("End Journey") }
                 }
             }
         }
 
-
-        // STATUS MESSAGES *******************************
-
-        if (saveError != null) {
-
-            item {
-                Text(
-                    text = "Error: $saveError",
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
+        if (error != null) {
+            item { Text(error.orEmpty(), color = MaterialTheme.colorScheme.error) }
         }
-
-        if (saveMessage != null) {
-
-            item {
-                Text(
-                    text = saveMessage.orEmpty(),
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
+        if (message != null) {
+            item { Text(message.orEmpty(), color = MaterialTheme.colorScheme.primary) }
         }
 
         item {
             Text(
-                text = "GPS and accelerometer integration is pending. " +
-                    "Completed journeys currently save duration only. " +
-                    "Tracking stops if the screen is closed.",
+                "GPS tracks speed and distance while Driving Mode is open. " +
+                    "The accelerometer and live map will be added later.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth()
+                textAlign = TextAlign.Center
             )
         }
     }
 
-
-    // END JOURNEY DIALOG ********************************
-
+    // SAVE JOURNEY CONFIRMATION
     if (showEndDialog) {
-
         AlertDialog(
             onDismissRequest = {
-                if (!isSaving) {
-                    showEndDialog = false
-                }
+                if (!isSaving) showEndDialog = false
             },
-
-            title = {
-                Text("End Journey?")
-            },
-
+            title = { Text("End Journey?") },
             text = {
-
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-
-                    Text(
-                        text = "Duration: $formattedDuration"
-                    )
-
-                    Text(
-                        text = "The journey will be saved to the SQLite database."
-                    )
-
-                    Text(
-                        text = "Distance and speed are not recorded yet."
-                    )
-
-                    if (isSaving) {
-                        LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
+                Text(
+                    "Duration: $formattedDuration\n" +
+                    "Distance: ${String.format(Locale.US, "%.2f", distanceKm)} km\n" +
+                    "GPS points: ${routePoints.size}\n\n" +
+                    "Save this journey to SQLite?"
+                )
             },
-
             confirmButton = {
-
                 TextButton(
                     enabled = !isSaving,
-
                     onClick = {
-
                         isSaving = true
-                        saveError = null
+                        error = null
+                        val pointsToSave = routePoints.toList()
 
                         scope.launch {
-
                             try {
-
-                                // Run SQLite operations off
-                                // the main UI thread.
                                 withContext(Dispatchers.IO) {
-
                                     saveDrivingSession(
                                         context = context,
                                         startTime = startTime,
-                                        endTime =
-                                            System.currentTimeMillis(),
-                                        durationSeconds =
-                                            elapsedSeconds.toLong()
+                                        endTime = System.currentTimeMillis(),
+                                        durationSeconds = elapsedSeconds.toLong(),
+                                        distanceKm = distanceKm,
+                                        maxSpeedKmh = maxSpeedKmh,
+                                        points = pointsToSave
                                     )
                                 }
 
-                                // Save succeeded
-                                showEndDialog = false
-
-                                elapsedSeconds = 0
-                                startTime = 0L
                                 tripStatus = "READY"
-
-                                saveMessage =
-                                    "Journey saved successfully."
-
-                            } catch (exception: Exception) {
-
-                                saveError =
-                                    exception.message
-                                        ?: "Could not save journey."
-
+                                startTime = 0L
+                                elapsedSeconds = 0
+                                speedKmh = 0.0
+                                maxSpeedKmh = 0.0
+                                distanceKm = 0.0
+                                routePoints.clear()
                                 showEndDialog = false
-
-                                // Keep paused journey available
-                                // in case the user wants to retry.
-                                tripStatus = "PAUSED"
-
+                                message = "Journey saved successfully."
+                            } catch (e: Exception) {
+                                error = e.message ?: "Could not save journey."
+                                showEndDialog = false
                             } finally {
-
                                 isSaving = false
                             }
                         }
                     }
-                ) {
-                    Text("Save Journey")
-                }
+                ) { Text(if (isSaving) "Saving..." else "Save Journey") }
             },
-
             dismissButton = {
-
                 TextButton(
                     enabled = !isSaving,
-
-                    onClick = {
-                        showEndDialog = false
-                    }
-                ) {
-                    Text("Cancel")
-                }
+                    onClick = { showEndDialog = false }
+                ) { Text("Cancel") }
             }
         )
     }
 }
 
-
-// SAVE A COMPLETED JOURNEY TO SQLITE *********************
-
+// SQLITE: SAVE JOURNEY AND GPS ROUTE
 private fun saveDrivingSession(
     context: Context,
     startTime: Long,
     endTime: Long,
-    durationSeconds: Long
+    durationSeconds: Long,
+    distanceKm: Double,
+    maxSpeedKmh: Double,
+    points: List<RoutePoint>
 ) {
-
-    // The vehicle ID was stored during onboarding.
-    val prefs = context.getSharedPreferences(
-        "autocare_setup",
-        Context.MODE_PRIVATE
-    )
-
-    val vehicleId = prefs.getLong(
-        "vehicle_id",
-        -1L
-    )
-
-    if (vehicleId == -1L) {
-
-        throw IllegalStateException(
-            "No registered vehicle found. Complete onboarding first."
-        )
-    }
+    val prefs = context.getSharedPreferences("autocare_setup", Context.MODE_PRIVATE)
+    val vehicleId = prefs.getLong("vehicle_id", -1L)
+    require(vehicleId > 0) { "No registered vehicle found." }
 
     val helper = DatabaseHelper(context)
-
     try {
-
         val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            val sessionValues = ContentValues().apply {
+                put("vehicleId", vehicleId)
+                put("startTime", startTime)
+                put("endTime", endTime)
+                put("durationSeconds", durationSeconds)
+                put("distanceKm", distanceKm)
+                put("maxSpeedKmh", maxSpeedKmh)
+            }
+            val sessionId = db.insertOrThrow(
+                "driving_sessions", null, sessionValues
+            )
 
-        val values = ContentValues().apply {
+            points.forEach { point ->
+                val values = ContentValues().apply {
+                    put("sessionId", sessionId)
+                    put("latitude", point.latitude)
+                    put("longitude", point.longitude)
+                    put("timestamp", point.timestamp)
+                }
+                db.insertOrThrow("driving_route_points", null, values)
+            }
 
-            put("vehicleId", vehicleId)
-
-            put("startTime", startTime)
-            put("endTime", endTime)
-
-            // Actual GPS distance is not available yet.
-            put("distanceKm", 0.0)
-
-            // Duration measured by the frontend timer.
-            put("durationSeconds", durationSeconds)
-
-            // Maximum speed is unknown until GPS is added.
-            putNull("maxSpeedKmh")
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
-
-        db.insertOrThrow(
-            "driving_sessions",
-            null,
-            values
-        )
-
     } finally {
-
         helper.close()
     }
 }
 
-
-// STATISTICS CARD ****************************************
-
+// SMALL REUSABLE UI
 @Composable
 private fun DrivingStatCard(
     title: String,
@@ -634,67 +461,26 @@ private fun DrivingStatCard(
     unit: String,
     modifier: Modifier = Modifier
 ) {
-
-    ElevatedCard(
-        modifier = modifier,
-        shape = RoundedCornerShape(18.dp)
-    ) {
-
+    ElevatedCard(modifier = modifier, shape = RoundedCornerShape(18.dp)) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Text(
-                text = value,
-                style = MaterialTheme.typography.headlineMedium,
+            Text(title, style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
-            )
-
-            Text(
-                text = unit,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+                color = MaterialTheme.colorScheme.primary)
+            Text(unit, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
-
-// FORMAT JOURNEY DURATION ********************************
-
-private fun formatDuration(
-    totalSeconds: Int
-): String {
-
+private fun formatDuration(totalSeconds: Int): String {
     val hours = totalSeconds / 3600
     val minutes = (totalSeconds % 3600) / 60
     val seconds = totalSeconds % 60
-
-    return if (hours > 0) {
-
-        "%02d:%02d:%02d".format(
-            hours,
-            minutes,
-            seconds
-        )
-
-    } else {
-
-        "%02d:%02d".format(
-            minutes,
-            seconds
-        )
-    }
+    return if (hours > 0) "%02d:%02d:%02d".format(hours, minutes, seconds)
+    else "%02d:%02d".format(minutes, seconds)
 }
-
