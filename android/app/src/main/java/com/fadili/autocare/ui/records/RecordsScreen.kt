@@ -1,37 +1,37 @@
-
 package com.fadili.autocare.ui.records
 
+import android.content.ContentValues
+import android.content.Context
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
-
 import androidx.compose.runtime.*
-import androidx.compose.runtime.snapshots.SnapshotStateList
-
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.fadili.autocare.database.DatabaseHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.Date
+import java.util.Locale
 
-// RECORD CATEGORIES ******************************************
-
-private val recordCategories = listOf(
-    "All",
-    "Fuel",
-    "Oil",
-    "Tyres",
-    "Coolant",
-    "Engine",
-    "Electrical",
-    "NCT"
+private val categories = listOf(
+    "All", "Fuel", "Oil", "Tyres", "Coolant", "Engine", "Electrical", "NCT"
 )
-
-// Temporary UI models.
-// We will replace these with Room-backed state later.
 
 private data class RecordItem(
     val category: String,
@@ -42,7 +42,7 @@ private data class RecordItem(
     val details: String
 )
 
-private data class MaintenancePlanItem(
+private data class PlanItem(
     val category: String,
     val title: String,
     val dueDate: String,
@@ -50,881 +50,644 @@ private data class MaintenancePlanItem(
     val notes: String
 )
 
-// MAIN RECORDS SCREEN ***************************************
+private data class RecordForm(
+    val category: String,
+    val title: String,
+    val date: String,
+    val mileage: String,
+    val cost: String,
+    val notes: String,
+    val details: Map<String, String>,
+    val checked: Boolean
+)
+
+private data class PlanForm(
+    val category: String,
+    val title: String,
+    val dueDate: String,
+    val dueMileage: String,
+    val notes: String
+)
 
 @Composable
 fun RecordsScreen() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var selectedCategory by remember { mutableStateOf("All") }
+    var activeDialog by remember { mutableStateOf<String?>(null) }
+    var records by remember { mutableStateOf<List<RecordItem>>(emptyList()) }
+    var plans by remember { mutableStateOf<List<PlanItem>>(emptyList()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var refresh by remember { mutableIntStateOf(0) }
 
-    var selectedCategory by remember {
-        mutableStateOf("All")
-    }
-
-    var activeDialog by remember {
-        mutableStateOf<String?>(null)
-    }
-
-    val records = remember {
-        mutableStateListOf<RecordItem>()
-    }
-
-    val plans = remember {
-        mutableStateListOf<MaintenancePlanItem>()
+    // Reload records when the screen opens or after saving.
+    LaunchedEffect(refresh) {
+        try {
+            val result = withContext(Dispatchers.IO) {
+                Pair(loadRecords(context), loadPlans(context))
+            }
+            records = result.first
+            plans = result.second
+            error = null
+        } catch (e: Exception) {
+            error = e.message ?: "Could not load records."
+        }
     }
 
     val filteredRecords = records.filter {
-        selectedCategory == "All" ||
-            it.category == selectedCategory
+        selectedCategory == "All" || it.category == selectedCategory
     }
-
     val filteredPlans = plans.filter {
-        selectedCategory == "All" ||
-            it.category == selectedCategory
+        selectedCategory == "All" || it.category == selectedCategory
     }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 20.dp,
-            bottom = 24.dp
-        ),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-
-        // HEADER ****************************************
         item {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Service Records",
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Service Records",
                     style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold
-                )
-
-                Text(
-                    text = "Manage maintenance, fuel expenses and upcoming services.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                    fontWeight = FontWeight.Bold)
+                Text("Manage maintenance, fuel expenses and upcoming services.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
-        // CATEGORY FILTERS ******************************
         item {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                recordCategories.forEach { category ->
-
+                categories.forEach { category ->
                     FilterChip(
                         selected = selectedCategory == category,
-                        onClick = {
-                            selectedCategory = category
-                        },
-                        label = {
-                            Text(category)
-                        }
+                        onClick = { selectedCategory = category },
+                        label = { Text(category) }
                     )
                 }
             }
         }
 
-        // RECORD SUMMARY ********************************
         item {
-            ElevatedCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp)
-            ) {
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-
-                    Text(
-                        text = "Records Overview",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-
+                    Text("Records Overview", fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         SummaryValue(
-                            value = records.size.toString(),
-                            description = "Completed records",
-                            modifier = Modifier.weight(1f)
+                            records.size.toString(), "Completed records",
+                            Modifier.weight(1f)
                         )
-
                         SummaryValue(
-                            value = plans.size.toString(),
-                            description = "Maintenance plans",
-                            modifier = Modifier.weight(1f)
+                            plans.size.toString(), "Maintenance plans",
+                            Modifier.weight(1f)
                         )
                     }
                 }
             }
         }
 
-        // HISTORY HEADER ********************************
-        item {
-            Text(
-                text = if (selectedCategory == "All")
-                    "RECORD HISTORY"
-                else
-                    "${selectedCategory.uppercase()} RECORDS",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        // COMPLETED RECORDS ******************************
-        if (filteredRecords.isEmpty()) {
-
+        if (error != null) {
             item {
-                EmptyRecordsCard(
-                    title = "No records yet",
-                    description = if (selectedCategory == "All")
-                        "Your maintenance and fuel history will appear here."
-                    else
-                        "No $selectedCategory records have been added."
-                )
-            }
-
-        } else {
-
-            items(
-                count = filteredRecords.size
-            ) { index ->
-
-                RecordHistoryCard(
-                    record = filteredRecords[index]
-                )
+                Text("Database error: $error",
+                    color = MaterialTheme.colorScheme.error)
             }
         }
 
-        // PLANNED MAINTENANCE ****************************
         item {
-            Text(
-                text = "PLANNED MAINTENANCE",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold
+            SectionTitle(
+                if (selectedCategory == "All") "RECORD HISTORY"
+                else "${selectedCategory.uppercase()} RECORDS"
             )
         }
+
+        if (filteredRecords.isEmpty()) {
+            item { EmptyCard("No records yet", "Your service history will appear here.") }
+        } else {
+            items(filteredRecords.size) { index ->
+                val record = filteredRecords[index]
+                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(record.category.uppercase(),
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold)
+                        Text(record.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold)
+                        Text(record.date)
+                        if (record.mileage.isNotBlank())
+                            Text("Mileage: ${record.mileage} km")
+                        Text("Cost: €${record.cost}")
+                        if (record.details.isNotBlank())
+                            Text(record.details,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+
+        item { SectionTitle("PLANNED MAINTENANCE") }
 
         if (filteredPlans.isEmpty()) {
-
-            item {
-                EmptyRecordsCard(
-                    title = "No maintenance plans",
-                    description = "Plan a future service to see it here."
-                )
-            }
-
+            item { EmptyCard("No maintenance plans", "Plan a future service to see it here.") }
         } else {
-
-            items(
-                count = filteredPlans.size
-            ) { index ->
-
-                MaintenancePlanCard(
-                    plan = filteredPlans[index]
-                )
+            items(filteredPlans.size) { index ->
+                val plan = filteredPlans[index]
+                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(plan.category.uppercase(),
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold)
+                        Text(plan.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold)
+                        if (plan.dueDate.isNotBlank())
+                            Text("Due date: ${plan.dueDate}")
+                        if (plan.dueMileage.isNotBlank())
+                            Text("Due mileage: ${plan.dueMileage} km")
+                        if (plan.notes.isNotBlank()) Text(plan.notes)
+                    }
+                }
             }
         }
 
-        // ACTION BUTTONS ********************************
         item {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(
-                    onClick = {
-                        activeDialog = "record"
-                    },
+                    onClick = { activeDialog = "record" },
                     modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("+ Add Record")
-                }
+                ) { Text("+ Add Record") }
 
                 OutlinedButton(
-                    onClick = {
-                        activeDialog = "plan"
-                    },
+                    onClick = { activeDialog = "plan" },
                     modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Plan Maintenance")
-                }
+                ) { Text("Plan Maintenance") }
             }
         }
     }
 
-    // FORMS **********************************************
-
     if (activeDialog == "record") {
-
         AddRecordDialog(
-            onDismiss = {
-                activeDialog = null
-            },
-            onSave = { record ->
-                records.add(0, record)
-                activeDialog = null
+            saving = saving,
+            onDismiss = { if (!saving) activeDialog = null },
+            onSave = { form ->
+                saving = true
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { saveRecord(context, form) }
+                        activeDialog = null
+                        refresh++
+                    } catch (e: Exception) {
+                        error = e.message ?: "Could not save record."
+                    } finally {
+                        saving = false
+                    }
+                }
             }
         )
     }
 
     if (activeDialog == "plan") {
-
         PlanMaintenanceDialog(
-            onDismiss = {
-                activeDialog = null
-            },
-            onSave = { plan ->
-                plans.add(0, plan)
-                activeDialog = null
+            saving = saving,
+            onDismiss = { if (!saving) activeDialog = null },
+            onSave = { form ->
+                saving = true
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { savePlan(context, form) }
+                        activeDialog = null
+                        refresh++
+                    } catch (e: Exception) {
+                        error = e.message ?: "Could not save plan."
+                    } finally {
+                        saving = false
+                    }
+                }
             }
         )
     }
 }
 
-// SUMMARY VALUE *********************************************
-
-@Composable
-private fun SummaryValue(
-    value: String,
-    description: String,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-
-        Text(
-            text = value,
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary
-        )
-
-        Text(
-            text = description,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
-
-// EMPTY RECORD CARD *****************************************
-
-@Composable
-private fun EmptyRecordsCard(
-    title: String,
-    description: String
-) {
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp)
-    ) {
-
-        Column(
-            modifier = Modifier.padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-
-            Text(
-                text = description,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-// RECORD HISTORY CARD ***************************************
-
-@Composable
-private fun RecordHistoryCard(
-    record: RecordItem
-) {
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp)
-    ) {
-
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-
-                Text(
-                    text = record.category.uppercase(),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold
-                )
-
-                Text(
-                    text = record.date,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-
-            Text(
-                text = record.title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-
-            if (record.mileage.isNotBlank()) {
-                Text("Mileage: ${record.mileage} km")
-            }
-
-            if (record.cost.isNotBlank()) {
-                Text("Cost: €${record.cost}")
-            }
-
-            if (record.details.isNotBlank()) {
-                Text(
-                    text = record.details,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
-
-// MAINTENANCE PLAN CARD *************************************
-
-@Composable
-private fun MaintenancePlanCard(
-    plan: MaintenancePlanItem
-) {
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp)
-    ) {
-
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-
-            Text(
-                text = plan.category.uppercase(),
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold
-            )
-
-            Text(
-                text = plan.title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-
-            if (plan.dueDate.isNotBlank()) {
-                Text("Due date: ${plan.dueDate}")
-            }
-
-            if (plan.dueMileage.isNotBlank()) {
-                Text("Due mileage: ${plan.dueMileage} km")
-            }
-
-            if (plan.notes.isNotBlank()) {
-                Text(
-                    text = plan.notes,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-        }
-    }
-}
-
-// ADD RECORD FORM *******************************************
-
+// ADD RECORD FORM
 @Composable
 private fun AddRecordDialog(
+    saving: Boolean,
     onDismiss: () -> Unit,
-    onSave: (RecordItem) -> Unit
+    onSave: (RecordForm) -> Unit
 ) {
-
-    var category by remember {
-        mutableStateOf("Fuel")
-    }
-
-    var title by remember {
-        mutableStateOf("")
-    }
-
-    var date by remember {
-        mutableStateOf("")
-    }
-
-    var mileage by remember {
-        mutableStateOf("")
-    }
-
-    var cost by remember {
-        mutableStateOf("")
-    }
-
-    var notes by remember {
-        mutableStateOf("")
-    }
-
-    var categoryExpanded by remember {
-        mutableStateOf(false)
-    }
-
-    // Category-specific fields
-    val details = remember(category) {
-        mutableStateMapOf<String, String>()
-    }
-
-    var checkboxValue by remember(category) {
-        mutableStateOf(false)
-    }
+    var category by remember { mutableStateOf("Fuel") }
+    var title by remember { mutableStateOf("") }
+    var date by remember { mutableStateOf("") }
+    var mileage by remember { mutableStateOf("") }
+    var cost by remember { mutableStateOf("") }
+    var notes by remember { mutableStateOf("") }
+    var checked by remember { mutableStateOf(false) }
+    val details = remember(category) { mutableStateMapOf<String, String>() }
 
     val extraFields = when (category) {
-
-        "Fuel" -> listOf(
-            "Litres",
-            "Fuel type"
-        )
-
-        "Oil" -> listOf(
-            "Oil grade",
-            "Oil brand",
-            "Quantity (litres)"
-        )
-
-        "Tyres" -> listOf(
-            "Service type",
-            "Tyre brand",
-            "Tyre position",
-            "Quantity"
-        )
-
-        "Coolant" -> listOf(
-            "Coolant type",
-            "Quantity (litres)"
-        )
-
-        "Engine" -> listOf(
-            "Repair type",
-            "Parts replaced"
-        )
-
-        "Electrical" -> listOf(
-            "Component",
-            "Work performed"
-        )
-
-        "NCT" -> listOf(
-            "Test result",
-            "Expiry date"
-        )
-
+        "Fuel" -> listOf("Litres", "Fuel type")
+        "Oil" -> listOf("Oil grade", "Oil brand", "Quantity (litres)")
+        "Tyres" -> listOf("Service type", "Tyre brand", "Tyre position", "Quantity")
+        "Coolant" -> listOf("Coolant type", "Quantity (litres)")
+        "Engine" -> listOf("Repair type", "Parts replaced")
+        "Electrical" -> listOf("Component", "Work performed")
+        "NCT" -> listOf("Test result", "Expiry date")
         else -> emptyList()
     }
 
-    val validDate = remember(date) {
-        try {
-            java.time.LocalDate.parse(date)
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    val validCost = cost.isBlank() ||
-        (cost.toDoubleOrNull()?.let { it >= 0.0 } == true)
-
+    val validDate = parseDate(date) != null
+    val validCost = cost.isBlank() || moneyToCents(cost) != null
     val validMileage = mileage.isBlank() ||
         (mileage.toIntOrNull()?.let { it >= 0 } == true)
-
     val validLitres = category != "Fuel" ||
-        (details["Litres"]?.toDoubleOrNull()
-            ?.let { it > 0.0 } == true)
-
-    val canSave = title.isNotBlank() &&
-        validDate &&
-        validCost &&
-        validMileage &&
-        validLitres
+        (details["Litres"]?.toDoubleOrNull()?.let { it > 0 && it.isFinite() } == true)
+    val canSave = title.isNotBlank() && validDate && validCost &&
+        validMileage && validLitres &&
+        (category != "Fuel" || mileage.isNotBlank())
 
     AlertDialog(
-        onDismissRequest = onDismiss,
-
-        title = {
-            Text("Add Record")
-        },
-
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text("Add Record") },
         text = {
-
             Column(
-                modifier = Modifier
-                    .heightIn(max = 440.dp)
+                modifier = Modifier.heightIn(max = 440.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-
-                // CATEGORY
-                Text("Category")
-
-                Box {
-                    OutlinedButton(
-                        onClick = {
-                            categoryExpanded = true
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(category)
-                    }
-
-                    DropdownMenu(
-                        expanded = categoryExpanded,
-                        onDismissRequest = {
-                            categoryExpanded = false
-                        }
-                    ) {
-
-                        recordCategories.drop(1).forEach {
-                            option ->
-
-                            DropdownMenuItem(
-                                text = {
-                                    Text(option)
-                                },
-                                onClick = {
-                                    category = option
-                                    categoryExpanded = false
-                                }
-                            )
-                        }
-                    }
+                CategoryPicker(category, categories.drop(1)) {
+                    category = it
+                    checked = false
                 }
+                FormField(title, { title = it }, "Service title")
+                FormField(date, { date = it }, "Date (YYYY-MM-DD)")
+                FormField(mileage, { mileage = it }, "Odometer (km)",
+                    KeyboardType.Number)
+                FormField(cost, { cost = it }, "Cost (€)",
+                    KeyboardType.Decimal)
 
-                // COMMON FIELDS
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("Service title") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = date,
-                    onValueChange = { date = it },
-                    label = { Text("Date (YYYY-MM-DD)") },
-                    isError = date.isNotEmpty() && !validDate,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = mileage,
-                    onValueChange = { mileage = it },
-                    label = { Text("Odometer (km)") },
-                    isError = !validMileage,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = cost,
-                    onValueChange = { cost = it },
-                    label = { Text("Cost (€)") },
-                    isError = !validCost,
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // CATEGORY-SPECIFIC FIELDS
-                Text(
-                    text = "$category Details",
-                    fontWeight = FontWeight.Bold
-                )
-
+                Text("$category Details", fontWeight = FontWeight.Bold)
                 extraFields.forEach { field ->
-
-                    OutlinedTextField(
-                        value = details[field].orEmpty(),
-                        onValueChange = {
-                            details[field] = it
-                        },
-                        label = { Text(field) },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
+                    FormField(details[field].orEmpty(),
+                        { details[field] = it }, field)
                 }
 
                 if (category == "Fuel" || category == "Oil") {
-
-                    Row(
-                        verticalAlignment =
-                            androidx.compose.ui.Alignment.CenterVertically
-                    ) {
-
-                        Checkbox(
-                            checked = checkboxValue,
-                            onCheckedChange = {
-                                checkboxValue = it
-                            }
-                        )
-
-                        Text(
-                            if (category == "Fuel")
-                                "Full tank"
-                            else
-                                "Oil filter replaced"
-                        )
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(checked, onCheckedChange = { checked = it })
+                        Text(if (category == "Fuel") "Full tank"
+                             else "Oil filter replaced")
                     }
                 }
-
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    label = { Text("Notes (optional)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 2,
-                    maxLines = 4
-                )
+                FormField(notes, { notes = it }, "Notes (optional)")
+                if (!validDate && date.isNotBlank())
+                    Text("Enter a valid date.", color = MaterialTheme.colorScheme.error)
             }
         },
-
         confirmButton = {
-
             TextButton(
-                enabled = canSave,
+                enabled = canSave && !saving,
                 onClick = {
-
-                    val categoryDetails = details.entries
-                        .filter { it.value.isNotBlank() }
-                        .joinToString(", ") {
-                            "${it.key}: ${it.value}"
-                        }
-
-                    val checkboxDetails = when (category) {
-                        "Fuel" -> "Full tank: $checkboxValue"
-                        "Oil" -> "Filter replaced: $checkboxValue"
-                        else -> ""
-                    }
-
-                    val allDetails = listOf(
-                        categoryDetails,
-                        checkboxDetails,
-                        notes
-                    ).filter { it.isNotBlank() }
-                        .joinToString(" | ")
-
-                    onSave(
-                        RecordItem(
-                            category = category,
-                            title = title.trim(),
-                            date = date,
-                            mileage = mileage,
-                            cost = cost,
-                            details = allDetails
-                        )
-                    )
+                    onSave(RecordForm(
+                        category, title.trim(), date, mileage, cost,
+                        notes.trim(), details.toMap(), checked
+                    ))
                 }
-            ) {
-                Text("Save")
-            }
+            ) { Text(if (saving) "Saving..." else "Save") }
         },
-
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
+            TextButton(enabled = !saving, onClick = onDismiss) { Text("Cancel") }
         }
     )
 }
 
-// PLAN MAINTENANCE FORM *************************************
-
+// MAINTENANCE PLAN FORM
 @Composable
 private fun PlanMaintenanceDialog(
+    saving: Boolean,
     onDismiss: () -> Unit,
-    onSave: (MaintenancePlanItem) -> Unit
+    onSave: (PlanForm) -> Unit
 ) {
+    var category by remember { mutableStateOf("Oil") }
+    var title by remember { mutableStateOf("") }
+    var dueDate by remember { mutableStateOf("") }
+    var dueMileage by remember { mutableStateOf("") }
+    var notes by remember { mutableStateOf("") }
 
-    var category by remember {
-        mutableStateOf("Oil")
-    }
-
-    var title by remember {
-        mutableStateOf("")
-    }
-
-    var dueDate by remember {
-        mutableStateOf("")
-    }
-
-    var dueMileage by remember {
-        mutableStateOf("")
-    }
-
-    var notes by remember {
-        mutableStateOf("")
-    }
-
-    var expanded by remember {
-        mutableStateOf(false)
-    }
-
-    val validDate = dueDate.isBlank() || try {
-        java.time.LocalDate.parse(dueDate)
-        true
-    } catch (_: Exception) {
-        false
-    }
-
+    val validDate = dueDate.isBlank() || parseDate(dueDate) != null
     val validMileage = dueMileage.isBlank() ||
         (dueMileage.toIntOrNull()?.let { it >= 0 } == true)
-
-    val canSave = title.isNotBlank() &&
-        (dueDate.isNotBlank() || dueMileage.isNotBlank()) &&
-        validDate &&
-        validMileage
+    val canSave = title.isNotBlank() && validDate && validMileage &&
+        (dueDate.isNotBlank() || dueMileage.isNotBlank())
 
     AlertDialog(
-        onDismissRequest = onDismiss,
-
-        title = {
-            Text("Plan Maintenance")
-        },
-
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text("Plan Maintenance") },
         text = {
-
             Column(
-                modifier = Modifier
-                    .heightIn(max = 440.dp)
+                modifier = Modifier.heightIn(max = 440.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-
-                Text("Category")
-
-                Box {
-                    OutlinedButton(
-                        onClick = {
-                            expanded = true
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(category)
-                    }
-
-                    DropdownMenu(
-                        expanded = expanded,
-                        onDismissRequest = {
-                            expanded = false
-                        }
-                    ) {
-
-                        recordCategories
-                            .drop(1)
-                            .filter { it != "Fuel" }
-                            .forEach { option ->
-
-                                DropdownMenuItem(
-                                    text = { Text(option) },
-                                    onClick = {
-                                        category = option
-                                        expanded = false
-                                    }
-                                )
-                            }
-                    }
+                CategoryPicker(category, categories.drop(1).filter { it != "Fuel" }) {
+                    category = it
                 }
-
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("Service title") },
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = dueDate,
-                    onValueChange = { dueDate = it },
-                    label = { Text("Due date (YYYY-MM-DD)") },
-                    isError = !validDate,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = dueMileage,
-                    onValueChange = { dueMileage = it },
-                    label = { Text("Due mileage (km)") },
-                    isError = !validMileage,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Text(
-                    text = "Enter a due date, a mileage target, or both.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    label = { Text("Notes (optional)") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                FormField(title, { title = it }, "Service title")
+                FormField(dueDate, { dueDate = it }, "Due date (YYYY-MM-DD)")
+                FormField(dueMileage, { dueMileage = it }, "Due mileage (km)",
+                    KeyboardType.Number)
+                Text("Enter a due date, mileage target, or both.",
+                    style = MaterialTheme.typography.bodySmall)
+                FormField(notes, { notes = it }, "Notes (optional)")
             }
         },
-
         confirmButton = {
             TextButton(
-                enabled = canSave,
+                enabled = canSave && !saving,
                 onClick = {
-
-                    onSave(
-                        MaintenancePlanItem(
-                            category = category,
-                            title = title.trim(),
-                            dueDate = dueDate,
-                            dueMileage = dueMileage,
-                            notes = notes
-                        )
-                    )
+                    onSave(PlanForm(category, title.trim(), dueDate,
+                        dueMileage, notes.trim()))
                 }
-            ) {
-                Text("Save Plan")
-            }
+            ) { Text(if (saving) "Saving..." else "Save Plan") }
         },
-
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
+            TextButton(enabled = !saving, onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+// SQLITE FUNCTIONS
+private fun vehicleId(context: Context): Long {
+    val id = context.getSharedPreferences(
+        "autocare_setup", Context.MODE_PRIVATE
+    ).getLong("vehicle_id", -1L)
+    require(id > 0) { "No registered vehicle. Complete onboarding first." }
+    return id
+}
+
+private fun parseDate(value: String): Long? = try {
+    LocalDate.parse(value).atStartOfDay(ZoneId.systemDefault())
+        .toInstant().toEpochMilli()
+} catch (_: Exception) {
+    null
+}
+
+private fun displayDate(timestamp: Long): String =
+    SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(timestamp))
+
+private fun moneyToCents(value: String): Long? = try {
+    val amount = BigDecimal(value.ifBlank { "0" })
+    if (amount.signum() < 0) null
+    else amount.multiply(BigDecimal(100))
+        .setScale(0, RoundingMode.HALF_UP).longValueExact()
+} catch (_: Exception) {
+    null
+}
+
+private fun displayMoney(cents: Long): String =
+    BigDecimal.valueOf(cents, 2).setScale(2).toPlainString()
+
+private fun saveRecord(context: Context, record: RecordForm) {
+    val id = vehicleId(context)
+    val timestamp = requireNotNull(parseDate(record.date))
+    val cost = requireNotNull(moneyToCents(record.cost))
+    val helper = DatabaseHelper(context)
+
+    try {
+        val values = ContentValues().apply {
+            put("vehicleId", id)
+            if (record.category == "Fuel") {
+                put("filledAt", timestamp)
+                put("litres", record.details["Litres"]!!.toDouble())
+                put("totalCostCents", cost)
+                put("odometerKm", record.mileage.toInt())
+                put("fullTank", if (record.checked) 1 else 0)
+                put("fuelType", record.details["Fuel type"].orEmpty())
+                put("notes", record.notes)
+            } else {
+                put("category", record.category)
+                put("title", record.title)
+                put("serviceDate", timestamp)
+                if (record.mileage.isNotBlank())
+                    put("mileage", record.mileage.toInt())
+                put("costCents", cost)
+                put("notes", record.notes)
+
+                val json = JSONObject()
+                record.details.forEach { (key, value) ->
+                    if (value.isNotBlank()) json.put(key, value)
+                }
+                if (record.category == "Oil")
+                    json.put("Filter replaced", record.checked)
+                put("detailsJson", json.toString())
+            }
+        }
+        val table = if (record.category == "Fuel")
+            "fuel_records" else "maintenance_records"
+        helper.writableDatabase.insertOrThrow(table, null, values)
+    } finally {
+        helper.close()
+    }
+}
+
+private fun savePlan(context: Context, plan: PlanForm) {
+    val helper = DatabaseHelper(context)
+    try {
+        val values = ContentValues().apply {
+            put("vehicleId", vehicleId(context))
+            put("category", plan.category)
+            put("title", plan.title)
+            if (plan.dueDate.isNotBlank())
+                put("dueDate", requireNotNull(parseDate(plan.dueDate)))
+            if (plan.dueMileage.isNotBlank())
+                put("dueMileage", plan.dueMileage.toInt())
+            put("status", "UPCOMING")
+            put("notes", plan.notes)
+        }
+        helper.writableDatabase.insertOrThrow("maintenance_plans", null, values)
+    } finally {
+        helper.close()
+    }
+}
+
+private fun loadRecords(context: Context): List<RecordItem> {
+    val id = vehicleId(context)
+    val helper = DatabaseHelper(context)
+    val result = mutableListOf<Pair<Long, RecordItem>>()
+
+    try {
+        val db = helper.readableDatabase
+
+        db.rawQuery(
+            """SELECT category, title, serviceDate, mileage,
+                      costCents, notes, detailsJson
+               FROM maintenance_records WHERE vehicleId = ?
+               ORDER BY serviceDate DESC""",
+            arrayOf(id.toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val timestamp = cursor.getLong(2)
+                val notes = cursor.getString(5).orEmpty()
+                val json = cursor.getString(6).orEmpty()
+                val detailText = try {
+                    val obj = JSONObject(json)
+                    obj.keys().asSequence().map { key ->
+                        "$key: ${obj.get(key)}"
+                    }.joinToString(", ")
+                } catch (_: Exception) {
+                    ""
+                }
+                result.add(timestamp to RecordItem(
+                    category = cursor.getString(0),
+                    title = cursor.getString(1),
+                    date = displayDate(timestamp),
+                    mileage = if (cursor.isNull(3)) "" else cursor.getInt(3).toString(),
+                    cost = displayMoney(cursor.getLong(4)),
+                    details = listOf(detailText, notes)
+                        .filter { it.isNotBlank() }.joinToString(" | ")
+                ))
+            }
+        }
+
+        db.rawQuery(
+            """SELECT filledAt, litres, totalCostCents, odometerKm,
+                      fullTank, fuelType, notes
+               FROM fuel_records WHERE vehicleId = ?
+               ORDER BY filledAt DESC""",
+            arrayOf(id.toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val timestamp = cursor.getLong(0)
+                val details = listOf(
+                    "${cursor.getDouble(1)} litres",
+                    cursor.getString(5).orEmpty(),
+                    if (cursor.getInt(4) == 1) "Full tank" else "",
+                    cursor.getString(6).orEmpty()
+                ).filter { it.isNotBlank() }.joinToString(" | ")
+
+                result.add(timestamp to RecordItem(
+                    "Fuel", "Fuel refill", displayDate(timestamp),
+                    cursor.getInt(3).toString(),
+                    displayMoney(cursor.getLong(2)), details
+                ))
+            }
+        }
+
+        return result.sortedByDescending { it.first }.map { it.second }
+    } finally {
+        helper.close()
+    }
+}
+
+private fun loadPlans(context: Context): List<PlanItem> {
+    val helper = DatabaseHelper(context)
+    try {
+        val result = mutableListOf<PlanItem>()
+        helper.readableDatabase.rawQuery(
+            """SELECT category, title, dueDate, dueMileage, notes
+               FROM maintenance_plans
+               WHERE vehicleId = ? AND status = 'UPCOMING'
+               ORDER BY dueDate ASC, dueMileage ASC""",
+            arrayOf(vehicleId(context).toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(PlanItem(
+                    category = cursor.getString(0),
+                    title = cursor.getString(1),
+                    dueDate = if (cursor.isNull(2)) ""
+                        else displayDate(cursor.getLong(2)),
+                    dueMileage = if (cursor.isNull(3)) ""
+                        else cursor.getInt(3).toString(),
+                    notes = cursor.getString(4).orEmpty()
+                ))
+            }
+        }
+        return result
+    } finally {
+        helper.close()
+    }
+}
+
+// SMALL REUSABLE UI COMPONENTS
+@Composable
+private fun SectionTitle(title: String) {
+    Text(title, style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.Bold)
+}
+
+@Composable
+private fun SummaryValue(value: String, description: String, modifier: Modifier) {
+    Column(modifier = modifier) {
+        Text(value, style = MaterialTheme.typography.headlineMedium,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.Bold)
+        Text(description, style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun EmptyCard(title: String, description: String) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp)) {
+        Column(modifier = Modifier.padding(20.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold)
+            Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun FormField(
+    value: String,
+    onChange: (String) -> Unit,
+    label: String,
+    keyboard: KeyboardType = KeyboardType.Text
+) {
+    OutlinedTextField(
+        value = value, onValueChange = onChange,
+        label = { Text(label) },
+        keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true
+    )
+}
+
+@Composable
+private fun CategoryPicker(
+    selected: String,
+    options: List<String>,
+    onSelect: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { expanded = true },
+            modifier = Modifier.fillMaxWidth()) {
+            Text(selected)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option) },
+                    onClick = {
+                        onSelect(option)
+                        expanded = false
+                    }
+                )
+            }
+        }
+    }
 }

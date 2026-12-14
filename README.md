@@ -12,4 +12,12 @@
     MainActivity.kt is the main source launching file
     the rest of files and folders are kotlin+java required libraries and instructions(Don't modify)
 
-To run the app do:
+To run the app do: (path: Android-Project-3089448/android  )
+1)start the android amulator
+~/Android/Sdk/emulator/emulator -avd Medium_Phone_API_37.0
+2)nstall the app
+./gradlew installDebug \
+  -Dorg.gradle.java.home=/usr/lib/jvm/java-21-openjdk-amd64 \
+  --no-configuration-cache
+3)Launch AutoCare
+adb shell am start -n com.fadili.autocare/.MainActivity
