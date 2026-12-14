@@ -24,6 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import com.fadili.autocare.sensors.motion.MotionTracker
 
 private data class RoutePoint(
     val latitude: Double,
@@ -31,11 +32,21 @@ private data class RoutePoint(
     val timestamp: Long
 )
 
+private data class MotionSample(
+    val acceleration: Double,
+    val timestamp: Long
+)
+
 @Composable
 fun DrivingScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    //initialize gps sensors
     val gps = remember(context) { GpsTracker(context) }
+    //initialize motion sensors
+    val motionTracker = remember(context) { MotionTracker(context) }
+    val motionEvents = remember { mutableStateListOf<MotionSample>() }
+    var motionStatus by remember { mutableStateOf("Not started") }
 
     var tripStatus by remember { mutableStateOf("READY") }
     var startTime by remember { mutableLongStateOf(0L) }
@@ -60,7 +71,8 @@ fun DrivingScreen() {
         maxSpeedKmh = 0.0
         distanceKm = 0.0
         lastLocation = null
-        routePoints.clear()
+        routePoints.clear() // reset for each journey
+        motionEvents.clear() // ""
         error = null
         message = null
         tripStatus = "RUNNING"
@@ -151,6 +163,24 @@ fun DrivingScreen() {
         }
 
         onDispose { gps.stopTracking() }
+    }
+    
+    // ACCELEROMETER TRACKING
+    DisposableEffect(tripStatus, motionTracker) {
+        if (tripStatus == "RUNNING") {
+            val started = motionTracker.startTracking { acceleration, timestamp ->
+                motionEvents.add(MotionSample(acceleration, timestamp))
+            }
+            motionStatus = if (started) "Monitoring movement"
+                        else "Accelerometer unavailable"
+        } else {
+            motionTracker.stopTracking()
+            motionStatus = if (tripStatus == "PAUSED") "Paused" else "Not started"
+        }
+
+        onDispose {
+            motionTracker.stopTracking()
+        }
     }
 
     val formattedDuration = formatDuration(elapsedSeconds)
@@ -258,8 +288,13 @@ fun DrivingScreen() {
                         "km/h", Modifier.weight(1f)
                     )
                     DrivingStatCard(
-                        "GPS POINTS", routePoints.size.toString(),
-                        "recorded", Modifier.weight(1f)
+                        "MOTION EVENTS", motionEvents.size.toString(),
+                        "detected", Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "Accelerometer: $motionStatus",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -359,6 +394,7 @@ fun DrivingScreen() {
                         isSaving = true
                         error = null
                         val pointsToSave = routePoints.toList()
+                        val eventsToSave = motionEvents.toList()
 
                         scope.launch {
                             try {
@@ -370,7 +406,8 @@ fun DrivingScreen() {
                                         durationSeconds = elapsedSeconds.toLong(),
                                         distanceKm = distanceKm,
                                         maxSpeedKmh = maxSpeedKmh,
-                                        points = pointsToSave
+                                        points = pointsToSave,
+                                        events = eventsToSave
                                     )
                                 }
 
@@ -381,6 +418,7 @@ fun DrivingScreen() {
                                 maxSpeedKmh = 0.0
                                 distanceKm = 0.0
                                 routePoints.clear()
+                                motionEvents.clear()
                                 showEndDialog = false
                                 message = "Journey saved successfully."
                             } catch (e: Exception) {
@@ -411,7 +449,8 @@ private fun saveDrivingSession(
     durationSeconds: Long,
     distanceKm: Double,
     maxSpeedKmh: Double,
-    points: List<RoutePoint>
+    points: List<RoutePoint>,
+    events: List<MotionSample>
 ) {
     val prefs = context.getSharedPreferences("autocare_setup", Context.MODE_PRIVATE)
     val vehicleId = prefs.getLong("vehicle_id", -1L)
@@ -446,6 +485,16 @@ private fun saveDrivingSession(
 
             db.setTransactionSuccessful()
         } finally {
+            // Save accelerometer events linked to the journey.
+            events.forEach { event ->
+                val values = ContentValues().apply {
+                    put("sessionId", sessionId)
+                    put("eventType", "SUDDEN_MOVEMENT")
+                    put("acceleration", event.acceleration)
+                    put("timestamp", event.timestamp)
+                }
+                db.insertOrThrow("motion_events", null, values)
+            }
             db.endTransaction()
         }
     } finally {
