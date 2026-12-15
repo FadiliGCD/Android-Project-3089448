@@ -19,7 +19,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-// DASHBOARD DATA
+// DASHBOARD DATA CLASSES ****************************************************
 private data class DashboardVehicleInfo(
     val userName: String = "",
     val make: String = "",
@@ -51,7 +51,7 @@ private data class DashboardData(
     val maintenance: List<DashboardMaintenance> = emptyList(),
     val activities: List<DashboardActivity> = emptyList()
 )
-
+//******************************************************************************
 // MAIN DASHBOARD
 @Composable
 fun DashboardScreen() {
@@ -76,6 +76,7 @@ fun DashboardScreen() {
         }
     }
 
+    //******************************************DISPLAY DASHBOARD CONTENT***********************************************
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -198,6 +199,7 @@ fun DashboardScreen() {
             }
         }
     }
+    //*********************************************************************************************************************
 }
 
 // READ ALL DASHBOARD DATA FROM SQLITE
@@ -205,12 +207,14 @@ private fun loadDashboard(context: Context): DashboardData {
     val prefs = context.getSharedPreferences(
         "autocare_setup", Context.MODE_PRIVATE
     )
-    val userId = prefs.getLong("user_id", -1L)
-    val vehicleId = prefs.getLong("vehicle_id", -1L)
+    val userId = prefs.getLong("user_id", -1L) //The -1L is the fallback value if an ID hasn't been stored.
+    val vehicleId = prefs.getLong("vehicle_id", -1L) //The -1L is the fallback value if an ID hasn't been stored.
+    //if either ID is invalid, return an empty dashboard.
     if (userId <= 0 || vehicleId <= 0) {
         return DashboardData()
     }
 
+    // Open the database and load all dashboard data.
     val helper = DatabaseHelper(context)
     try {
         val db = helper.readableDatabase
@@ -222,11 +226,11 @@ private fun loadDashboard(context: Context): DashboardData {
         calendar.set(Calendar.MINUTE, 0)
         calendar.set(Calendar.SECOND, 0)
         calendar.set(Calendar.MILLISECOND, 0)
-
+        // Adjust to Monday (Calendar.DAY_OF_WEEK starts on Sunday).
         val daysSinceMonday = (
             calendar.get(Calendar.DAY_OF_WEEK) + 5
         ) % 7
-
+        // Subtract days to get to Monday.
         calendar.add(Calendar.DAY_OF_MONTH, -daysSinceMonday)
         val weekStart = calendar.timeInMillis
 
@@ -236,22 +240,22 @@ private fun loadDashboard(context: Context): DashboardData {
             calendar.add(Calendar.WEEK_OF_YEAR, -1)
             previousWeeks.add(calendar.timeInMillis)
         }
-
+        
         val now = System.currentTimeMillis()
 
         val weeklyFuel = sumFuel(db, vehicleId, weekStart, now)
         val weeklyDistance = sumDistance(db, vehicleId, weekStart, now)
-
+        
         var fuelAverage = 0.0
         var distanceAverage = 0.0
         var end = weekStart
-
+        // Calculate averages over the previous four weeks.
         previousWeeks.forEach { start ->
             fuelAverage += sumFuel(db, vehicleId, start, end) / 4.0
             distanceAverage += sumDistance(db, vehicleId, start, end) / 4.0
             end = start
         }
-
+        // Return the dashboard data.
         return DashboardData(
             vehicle = vehicle,
             weeklyFuelCents = weeklyFuel,
@@ -266,6 +270,7 @@ private fun loadDashboard(context: Context): DashboardData {
     }
 }
 
+//********************************************OPEN DB, RETRIEVE DATA, CALCULATIONS, PREPARE DATA FOR DASHBOARD*****************************************************************************
 // VEHICLE DETAILS
 private fun loadVehicle(
     db: SQLiteDatabase,
@@ -300,7 +305,7 @@ private fun loadVehicle(
 
 // FUEL SPENDING IN A DATE RANGE
 private fun sumFuel(
-    db: SQLiteDatabase,
+    db: SQLiteDatabase,//open the database
     vehicleId: Long,
     from: Long,
     to: Long
@@ -456,8 +461,9 @@ private fun loadActivities(
 
     return activities.sortedByDescending { it.timestamp }.take(5)
 }
+//**************************************************************************************************************************************************************    
 
-// FORMATTING
+// FORMATTING 
 private fun formatMoney(cents: Long): String {
     return String.format(Locale.US, "€%.2f", cents / 100.0)
 }

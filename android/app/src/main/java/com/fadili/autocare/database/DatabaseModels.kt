@@ -88,3 +88,9 @@ data class ParkingLocation(
     val accuracyMetres: Float?,
     val savedAt: Long
 )
+
+
+/*to remember: 
+ * val : read only
+ * ? : can hold null value
+ */

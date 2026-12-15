@@ -10,20 +10,25 @@ import android.hardware.SensorManager
 class CompassTracker(context: Context) : SensorEventListener {
 
     private val manager = context.getSystemService(
-        Context.SENSOR_SERVICE
+        Context.SENSOR_SERVICE 
     ) as SensorManager
-
+    
+    //getting the sensors
     private val accelerometer = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     private val magnetometer = manager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
 
-    private val gravity = FloatArray(3)
+    //each sensor provides three mesurments X Y Z
+    private val gravity = FloatArray(3) 
     private val magnetic = FloatArray(3)
+    //reading from each sonsor
     private var hasGravity = false
     private var hasMagnetic = false
+    //reading from both sensors
     private var onHeading: ((Float) -> Unit)? = null
 
+    //starting the compass
     fun startTracking(callback: (Float) -> Unit): Boolean {
-        stopTracking()
+        stopTracking()//to make sure no privouis sensor listning is still active
 
         if (accelerometer == null || magnetometer == null) return false
         onHeading = callback
@@ -42,6 +47,7 @@ class CompassTracker(context: Context) : SensorEventListener {
         return true
     }
 
+    //Receiving sensor data
     override fun onSensorChanged(event: SensorEvent) {
         when (event.sensor.type) {
             Sensor.TYPE_ACCELEROMETER -> {

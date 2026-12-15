@@ -16,6 +16,7 @@ class GpsTracker(private val context: Context) {
 
     private var listener: LocationListener? = null
 
+    //Checking location permission
     fun hasPermission(): Boolean {
         return context.checkSelfPermission(
             Manifest.permission.ACCESS_FINE_LOCATION

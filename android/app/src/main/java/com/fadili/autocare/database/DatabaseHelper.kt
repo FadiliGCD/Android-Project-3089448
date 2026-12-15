@@ -9,12 +9,10 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(
     context,
     DATABASE_NAME,
     null,
-    DATABASE_VERSION
 ) {
 
     companion object {
-        const val DATABASE_NAME = "autocare_simple.db"
-        const val DATABASE_VERSION = 1
+        const val DATABASE_NAME = "autocare.db"
     }
 
     // Enable foreign key relationships
@@ -23,7 +21,6 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(
         db.setForeignKeyConstraintsEnabled(true)
     }
 
-    // Called when the database is first created
     override fun onCreate(db: SQLiteDatabase) {
 
         // TABLE 1: USER PROFILES ***************************
@@ -59,7 +56,7 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(
                     REFERENCES user_profiles(userId)
                     ON DELETE CASCADE
             )
-            """.trimIndent()
+            """.trimIndent() //removes unnecessary leading spaces
         )
 
         db.execSQL(
@@ -280,20 +277,6 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(
 
         db.execSQL(
             "CREATE INDEX idx_parking_savedAt ON parking_locations(savedAt)"
-        )
-    }
-
-    // Called if the database version changes
-    override fun onUpgrade(
-        db: SQLiteDatabase,
-        oldVersion: Int,
-        newVersion: Int
-    ) {
-        // This is the initial V1 database.
-        // Add migration SQL here before changing the version
-        // on an installation that contains data.
-        throw UnsupportedOperationException(
-            "Database upgrade from $oldVersion to $newVersion is not implemented."
         )
     }
 }
